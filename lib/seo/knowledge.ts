@@ -1,13 +1,13 @@
 /**
  * SEO 知识页 — 数据 helper
  *
- * 14 主星 × 13 topic = 182 个独立 SEO URL
- * 每页都是 STAR_DB 中对应字段的 4 段 markers（一句话定调/核心论断/命盘依据/经典出处）
+ * 优先读取已收录的宫位专题，开源版使用项目的主星简介提供 overview 页面。
  */
 
 import { STAR_DB } from '@/lib/ziwei/db-analysis';
 import type { TopicKey } from '@/lib/ziwei/db-analysis';
 import { TOPIC_PALACE_NAME, TOPIC_LABEL } from '@/lib/ziwei/db-analysis';
+import { STAR_IN_FUQI_GU } from '@/lib/ziwei/heming-knowledge';
 
 export const ALL_STARS = [
   '紫微', '天机', '太阳', '武曲', '天同', '廉贞', '天府',
@@ -113,6 +113,8 @@ export interface KnowledgeData {
   topic: TopicKey;
   topicLabel: string;
   palaceName: string;
+  title: string;
+  source: 'profile' | 'pair' | 'topic';
   parsed: ParsedContent;
   exists: boolean;
 }
@@ -120,18 +122,29 @@ export interface KnowledgeData {
 export function getKnowledge(star: string, topic: TopicKey): KnowledgeData {
   const profile = STAR_DB[star] as StarContent | undefined;
   const field = TOPIC_TO_FIELD[topic];
-  const content = profile && field ? (profile[field] as string | undefined) ?? '' : '';
+  const content = profile && field ? (profile[field] as string | undefined)?.trim() ?? '' : '';
+  const isStarProfile = !content && topic === 'overview' && Object.hasOwn(STAR_BRIEF_SEO, star);
+  const pair = !content && topic === 'love' && Object.hasOwn(STAR_IN_FUQI_GU, star) ? STAR_IN_FUQI_GU[star] : undefined;
+  const palaceName = TOPIC_PALACE_NAME[topic]?.replace(/宫$/, '') ?? '';
+  const parsed = parseStarContent(content);
+  if (isStarProfile) parsed.lundian = STAR_BRIEF_SEO[star];
+  if (pair) {
+    parsed.dingdiao = pair.summary;
+    parsed.lundian = pair.spouse_traits;
+  }
   return {
     star,
     topic,
-    topicLabel: TOPIC_LABEL[topic],
-    palaceName: TOPIC_PALACE_NAME[topic],
-    parsed: parseStarContent(content),
-    exists: Boolean(content),
+    topicLabel: isStarProfile ? '主星简介' : TOPIC_LABEL[topic],
+    palaceName,
+    title: isStarProfile ? `${star}星` : `${star}入${palaceName}宫`,
+    source: isStarProfile ? 'profile' : pair ? 'pair' : 'topic',
+    parsed,
+    exists: Boolean(content || isStarProfile || pair),
   };
 }
 
-/** 生成所有 14×13 组合（用于 generateStaticParams） */
+/** 目录、静态路由和 sitemap 共用同一组有内容的条目。 */
 export function getAllKnowledgeRoutes() {
   const routes: { star: string; slug: string; topic: TopicKey }[] = [];
   for (const star of ALL_STARS) {

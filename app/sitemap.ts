@@ -4,7 +4,7 @@
  * 包含：
  *  - 主页、起盘页、合盘页
  *  - /library 古籍库（主页 + 3 部古籍 + 章节页）
- *  - /knowledge 知识库（主页 + 14×13 主题页）
+ *  - /knowledge 知识库（主页 + 已收录的主星条目）
  */
 
 import type { MetadataRoute } from 'next';
@@ -44,7 +44,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     return [bookHome, ...chapters];
   });
 
-  // 知识库 14×13
+  // 知识库条目
   const knowledgePages: MetadataRoute.Sitemap = getAllKnowledgeRoutes().map(({ slug, topic }) => ({
     url: `${BASE_URL}/knowledge/${slug}/${topic}`,
     priority: 0.7,
