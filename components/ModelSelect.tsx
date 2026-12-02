@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { pickOllamaModel, preferredOllamaModel, type Provider } from '@/lib/reading-client';
-import CloudModelSettings from './CloudModelSettings';
+import { pickOllamaModel, preferredOllamaModel, rememberReadingProvider, type Provider } from '@/lib/reading-client';
+import { CloudSettingsButton } from './CloudModelSettings';
 
 const labels: Record<Provider, string> = {
   ollama: '本机 Ollama', openai: '云端 · OpenAI 兼容', anthropic: '云端 · Anthropic',
@@ -16,12 +16,7 @@ export default function ModelSelect({ value, onChange, disabled }: {
   const [tag, setTag] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState('');
-  const [isLocal, setIsLocal] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState('');
-  useEffect(() => {
-    setIsLocal(['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname));
-  }, []);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/models', { signal: controller.signal, cache: 'no-store' })
@@ -45,7 +40,8 @@ export default function ModelSelect({ value, onChange, disabled }: {
       <div className="reading-model-controls">
         <label>解读模型
           <select aria-label="解读模型" disabled={disabled} value={value} onChange={e => {
-            setNotice(''); onChange(e.target.value as Provider);
+            const selected = e.target.value as Provider;
+            setNotice(''); rememberReadingProvider(selected); onChange(selected);
           }}>
             {(Object.keys(labels) as Provider[]).map(provider => {
               const item = models.find(m => m.provider === provider);
@@ -55,22 +51,18 @@ export default function ModelSelect({ value, onChange, disabled }: {
             })}
           </select>
         </label>
-        {isLocal && <button className="cloud-settings-open" type="button" disabled={disabled} aria-haspopup="dialog"
-          onClick={() => { setNotice(''); setSettingsOpen(true); }}>云端 API 设置</button>}
+        <CloudSettingsButton provider={value} disabled={disabled}
+          onSaved={provider => {
+            setRefresh(n => n + 1);
+            onChange(provider);
+            setNotice('云端设置已保存，将用于下一次解读。');
+          }}
+          onReset={(provider, ready) => {
+            setRefresh(n => n + 1);
+            if (!ready && value === provider) onChange('ollama');
+            setNotice('已恢复此服务的环境配置。');
+          }} />
       </div>
-      {settingsOpen && <CloudModelSettings initialProvider={value} onClose={() => setSettingsOpen(false)}
-        onSaved={provider => {
-          setSettingsOpen(false);
-          setRefresh(n => n + 1);
-          onChange(provider);
-          setNotice('云端设置已保存，将用于下一次解读。');
-        }}
-        onReset={(provider, ready) => {
-          setSettingsOpen(false);
-          setRefresh(n => n + 1);
-          if (!ready && value === provider) onChange('ollama');
-          setNotice('已恢复此服务的环境配置。');
-        }} />}
       {value === 'ollama' && tags.length > 0 &&
         <label>本机模型
           <select aria-label="本机模型" disabled={disabled} value={tag} onChange={e => {

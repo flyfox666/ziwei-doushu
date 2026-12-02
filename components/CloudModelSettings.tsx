@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { Provider } from '@/lib/reading-client';
+import { preferredReadingProvider, rememberReadingProvider, type Provider } from '@/lib/reading-client';
 
 type CloudProvider = Exclude<Provider, 'ollama'>;
 type PublicSetting = {
@@ -23,7 +23,38 @@ async function requestSettings(options: RequestInit): Promise<Settings> {
   return data.providers;
 }
 
-export default function CloudModelSettings({ initialProvider, onClose, onSaved, onReset }: {
+export function CloudSettingsButton({ provider, disabled, className = 'cloud-settings-open', style, onSaved, onReset }: {
+  provider?: Provider;
+  disabled?: boolean;
+  className?: string;
+  style?: CSSProperties;
+  onSaved: (provider: CloudProvider) => void;
+  onReset: (provider: CloudProvider, ready: boolean) => void;
+}) {
+  const [local, setLocal] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setLocal(['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname));
+  }, []);
+  if (!local) return null;
+  return <>
+    <button type="button" aria-haspopup="dialog" disabled={disabled} className={className} style={style}
+      onClick={() => setOpen(true)}>云端 API 设置</button>
+    {open && <CloudModelSettings initialProvider={provider ?? preferredReadingProvider()} onClose={() => setOpen(false)}
+      onSaved={selected => {
+        rememberReadingProvider(selected);
+        setOpen(false);
+        onSaved(selected);
+      }}
+      onReset={(selected, ready) => {
+        if (!ready && preferredReadingProvider() === selected) rememberReadingProvider('ollama');
+        setOpen(false);
+        onReset(selected, ready);
+      }} />}
+  </>;
+}
+
+function CloudModelSettings({ initialProvider, onClose, onSaved, onReset }: {
   initialProvider: Provider;
   onClose: () => void;
   onSaved: (provider: CloudProvider) => void;

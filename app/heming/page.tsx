@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import BirthForm, { type BirthFormState } from '@/components/BirthForm';
 import ModelSelect from '@/components/ModelSelect';
-import { streamReading, saveReading, loadReading, type ChatMessage, type Provider } from '@/lib/reading-client';
+import { streamReading, saveReading, loadReading, preferredReadingProvider, type ChatMessage, type Provider } from '@/lib/reading-client';
 import { pairRequest, RELATIONSHIPS, type Relationship, type PairSnapshot } from '@/lib/ziwei/pair-reading';
 import { useTheme } from '@/components/ThemeProvider';
 
@@ -76,14 +76,17 @@ export default function HemingPage() {
         if (!data.formA || !data.formB || !Array.isArray(data.messages)) throw new Error();
         setFormA(data.formA);
         setFormB(data.formB);
-        setProvider(data.provider || 'ollama');
+        setProvider(data.provider ?? preferredReadingProvider());
         setRelationship(data.relationship || '感情');
         setMessages(data.messages);
         setSavedId(id);
         setSaveState('saved');
       }).catch(() => { if (mounted) setError('无法打开这条合盘记录。'); })
         .finally(() => { if (mounted) setRestoring(false); });
-    } else { setRestoring(false); }
+    } else {
+      setProvider(preferredReadingProvider());
+      setRestoring(false);
+    }
     return () => { mounted = false; active.current?.abort(); active.current = null; };
   }, []);
 

@@ -5,6 +5,22 @@ export type SavedSummary = { id: string; title: string; kind: ReadingKind; updat
 
 const modelKey = 'ziwei-preferred-ollama-model';
 let sessionModel = '';
+const providerKey = 'ziwei-preferred-reading-provider';
+let sessionProvider: Provider = 'ollama';
+
+export function rememberReadingProvider(provider: Provider): void {
+  if (typeof window === 'undefined') return;
+  sessionProvider = provider;
+  try { window.localStorage.setItem(providerKey, provider); } catch { /* Retain it for this tab. */ }
+}
+
+export function preferredReadingProvider(): Provider {
+  if (typeof window === 'undefined') return 'ollama';
+  try {
+    const value = window.localStorage.getItem(providerKey) ?? sessionProvider;
+    return value === 'openai' || value === 'anthropic' ? value : 'ollama';
+  } catch { return sessionProvider; }
+}
 
 export function pickOllamaModel(model: string) {
   sessionModel = model;

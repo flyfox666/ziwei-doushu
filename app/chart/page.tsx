@@ -6,7 +6,7 @@ import InsightPanel, { emptyPanel, type PanelState, type ReadingContext } from '
 import { useNatalReport, type Report } from '@/components/NatalReport';
 import { generateChart } from '@/lib/ziwei/algorithm';
 import { BRANCHES } from '@/lib/ziwei/constants';
-import { loadReading, saveReading } from '@/lib/reading-client';
+import { loadReading, preferredReadingProvider, saveReading } from '@/lib/reading-client';
 import type { BirthInfo, ZiweiChart } from '@/lib/ziwei/types';
 
 type Snapshot = {
@@ -22,7 +22,9 @@ const action = 'rounded-md border px-3 py-1.5 text-sm disabled:opacity-50';
 function ChartReader({ entry, close }: { entry: OpenChart; close: () => void }) {
   const { chart, saved } = entry;
   const [id, setId] = useState(entry.id);
-  const [panel, setPanel] = useState<PanelState>({ ...emptyPanel, ...saved?.panel });
+  const [panel, setPanel] = useState<PanelState>(() => ({
+    ...emptyPanel, ...saved?.panel, provider: saved?.panel?.provider ?? preferredReadingProvider(),
+  }));
   const [context, setContext] = useState<ReadingContext>(saved?.context || {
     view: 'mingpan', year: new Date().getFullYear(),
   });

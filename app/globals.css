@@ -9,7 +9,7 @@
 .reading-model-controls, .cloud-settings-heading, .cloud-settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
 .reading-model-controls label { min-width: 0; max-width: 100%; }
 .cloud-settings-open { color: var(--ac-dim); padding: .35rem .55rem; border: 1px solid var(--ac-bdr); border-radius: 6px; }
-.cloud-model-settings { position: fixed; inset: 0; margin: auto; width: min(28rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--bdr-med); border-radius: var(--r-md); padding: 1.25rem; background: var(--bg-card); color: var(--tx-1); box-shadow: var(--sh-lg); }
+.cloud-model-settings { position: fixed; inset: 0; margin: auto; width: min(28rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid var(--bdr-med); border-radius: var(--r-md); padding: 1.25rem; background: var(--bg-0); color: var(--tx-1); box-shadow: var(--sh-lg); }
 .cloud-model-settings::backdrop { background: rgba(0, 0, 0, .45); }
 .cloud-settings-heading { justify-content: space-between; margin-bottom: 1rem; }
 .cloud-settings-heading h2 { color: var(--tx-0); font-size: 1.1rem; font-weight: 650; }
