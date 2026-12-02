@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, useScroll, useTransform, useInView, AnimatePresence } from 'framer-motion';
 import StarField from '@/components/StarField';
-import { CloudSettingsButton } from '@/components/CloudModelSettings';
+import { ModelSettingsButton } from '@/components/ModelSettings';
 import { useTheme, type Theme } from '@/components/ThemeProvider';
 
 
@@ -567,9 +567,9 @@ export default function HomePage() {
               style={{ background: c.ctaBg, color: c.ctaText }}>
               立即起盘
             </motion.button>
-            <CloudSettingsButton className="rounded-full border px-6 py-4 text-base font-semibold"
+            <ModelSettingsButton className="rounded-full border px-6 py-4 text-base font-semibold"
               style={{ borderColor: c.goldLine, color: c.goldSolid }}
-              onSaved={() => setSettingsNotice('云端 API 已保存，新开的单人排盘和双人合盘将使用所选服务。')}
+              onSaved={() => setSettingsNotice('模型设置已保存，新开的单人排盘和双人合盘将使用所选服务。')}
               onReset={() => setSettingsNotice('已恢复此服务的环境配置。')} />
           </motion.div>
           <p role="status" className="text-sm empty:hidden mt-3" style={{ color: c.textSecond }}>{settingsNotice}</p>

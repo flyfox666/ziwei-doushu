@@ -1,4 +1,4 @@
-import type { ChatMessage, Provider } from '../reading-client';
+import { isReadingProvider, type ChatMessage } from '../reading-client';
 import { buildSystemPrompt, isObject, rebuildChart } from './reading-context';
 import { ReadingError, streamModel } from './reading-model';
 
@@ -55,8 +55,8 @@ function conversation(input: unknown, pair: boolean, question: unknown): ChatMes
 export async function readingRequest(request: Request, pair: boolean): Promise<Response> {
   try {
     const body = await readBody(request);
-    const provider: Provider = body.provider === undefined ? 'ollama' : body.provider as Provider;
-    if (provider !== 'ollama' && provider !== 'anthropic' && provider !== 'openai') throw new ReadingError('未知模型服务。');
+    const provider = body.provider === undefined ? 'ollama' : body.provider;
+    if (!isReadingProvider(provider)) throw new ReadingError('未知模型服务。');
     const messages = conversation(body.messages, pair, body.question);
     const chart = rebuildChart(pair ? body.chartA : body.chart);
     const other = pair ? rebuildChart(body.chartB) : undefined;

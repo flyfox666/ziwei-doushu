@@ -1,16 +1,83 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GET, PUT, DELETE } from '../../app/api/settings/models/route';
+import { GET, POST, PUT, DELETE } from '../../app/api/settings/models/route';
 import { modelConfig } from '../../lib/server/reading-model';
 import { withModelTestDirectory } from '../with-model-test-directory';
 
-const handlers = { GET, PUT, DELETE };
+const handlers = { GET, POST, PUT, DELETE };
 function call(method: keyof typeof handlers, body?: object, headers: Record<string, string> = {}) {
   return handlers[method](new Request('http://localhost:3000/api/settings/models', {
     method, headers: { host: 'localhost:3000', origin: 'http://localhost:3000', 'content-type': 'application/json', ...headers },
     body: body && JSON.stringify(body),
   }));
+}
+
+async function checkLocalSettings() {
+  delete process.env.OLLAMA_BASE_URL;
+  delete process.env.OLLAMA_MODEL;
+  delete process.env.ZIWEI_LOCAL_OPENAI_BASE_URL;
+  delete process.env.ZIWEI_LOCAL_OPENAI_MODEL;
+  delete process.env.ZIWEI_LOCAL_OPENAI_API_KEY;
+  const defaults = (await (await call('GET')).json()).providers;
+  assert.equal(defaults.ollama.baseUrl, 'http://127.0.0.1:11434');
+  assert.equal(defaults['local-openai'].baseUrl, 'http://127.0.0.1:1234/v1');
+  assert.equal(defaults['local-openai'].hasKey, false);
+  process.env.OLLAMA_MODEL = 'env-ollama';
+  const ollama = { provider: 'ollama', baseUrl: 'http://192.168.1.30:11434', model: '' };
+  assert.equal((await call('PUT', ollama)).status, 200);
+  assert.equal(modelConfig('ollama').base, ollama.baseUrl);
+  assert.equal(modelConfig('ollama').model, '');
+  for (const baseUrl of ['http://172.32.1.1', 'http://example.org', 'http://user@localhost', 'http://localhost?key=123']) {
+    assert.equal((await call('PUT', { ...ollama, baseUrl })).status, 400);
+  }
+  assert.equal((await call('DELETE', { provider: 'ollama' })).status, 200);
+  assert.equal(modelConfig('ollama').model, 'env-ollama');
+
+  const lm = { provider: 'local-openai', baseUrl: defaults['local-openai'].baseUrl as string, model: 'local-chat' };
+  assert.equal((await call('PUT', { ...lm, model: '' })).status, 400);
+  assert.equal((await call('PUT', lm)).status, 200);
+  assert.equal(modelConfig('local-openai').configured, true);
+  assert.equal(modelConfig('local-openai').headers.Authorization, undefined);
+  process.env.ZIWEI_LOCAL_OPENAI_API_KEY = 'fixture-local-env';
+  const storedText = () => readFileSync(join('data', 'config', 'cloud-models.json'), 'utf8');
+  const beforeProbe = storedText();
+  const originalFetch = globalThis.fetch;
+  const calls: { url: string; auth: string | null }[] = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get('Authorization') });
+    return Response.json({ data: [{ id: 'local-chat' }] });
+  };
+  try {
+    const moved = { ...lm, baseUrl: 'http://model-host.local:1234/v1' };
+    assert.equal((await call('POST', lm, { host: 'public.invalid', origin: 'http://public.invalid' })).status, 403);
+    assert.equal((await call('POST', lm, { 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await call('POST', { ...lm, provider: 'openai' })).status, 400);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await (await call('POST', lm)).json(), { models: ['local-chat'] });
+    assert.equal(calls.at(-1)?.auth, 'Bearer fixture-local-env');
+    assert.equal((await call('POST', { ...lm, clearApiKey: true })).status, 200);
+    assert.equal(calls.at(-1)?.auth, null);
+    assert.equal((await call('POST', moved)).status, 200);
+    assert.deepEqual(calls.at(-1), { url: moved.baseUrl + '/models', auth: null });
+    assert.equal((await call('POST', { ...moved, apiKey: 'fixture-draft' })).status, 200);
+    assert.equal(calls.at(-1)?.auth, 'Bearer fixture-draft');
+    assert.equal(storedText(), beforeProbe);
+  } finally { globalThis.fetch = originalFetch; }
+
+  const keyed = await call('PUT', { ...lm, apiKey: 'fixture-local-file' });
+  assert.equal(keyed.status, 200);
+  assert.doesNotMatch(await keyed.text(), /fixture-local-(env|file)/);
+  assert.equal((await call('PUT', { ...lm, model: 'manual-id' })).status, 200);
+  assert.equal(modelConfig('local-openai').headers.Authorization, 'Bearer fixture-local-file');
+  assert.equal((await call('PUT', { ...lm, clearApiKey: true })).status, 200);
+  assert.equal(modelConfig('local-openai').headers.Authorization, undefined);
+  assert.doesNotMatch(storedText(), /fixture-local-(env|file)/);
+  assert.equal((await call('DELETE', { provider: lm.provider })).status, 200);
+  assert.equal(modelConfig('local-openai').headers.Authorization, 'Bearer fixture-local-env');
+  assert.equal((await call('PUT', { ...lm, baseUrl: lm.baseUrl + '/new' })).status, 200);
+  assert.equal(modelConfig('local-openai').headers.Authorization, undefined);
+  assert.doesNotMatch(storedText(), /fixture-local-env/);
 }
 
 async function main() {
@@ -59,7 +126,8 @@ async function main() {
   assert.equal(modelConfig('openai').model, 'env-model');
   assert.equal((await call('DELETE', { provider: 'anthropic' })).status, 200);
   assert.equal(modelConfig('anthropic').headers.Authorization, 'Bearer fixture-auth-secret');
-  console.log('本机模型设置的权限、密钥保留及恢复环境配置回归通过。');
+  await checkLocalSettings();
+  console.log('本机与云端模型设置、模型列表、密钥隔离及恢复环境配置回归通过。');
 }
 
 withModelTestDirectory(main).catch(error => { console.error(error); process.exitCode = 1; });

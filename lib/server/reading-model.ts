@@ -1,5 +1,5 @@
 import type { ChatMessage, Provider } from '../reading-client';
-import { cloudSettings } from './cloud-settings';
+import { providerSettings } from './cloud-settings';
 
 type ModelConfig = {
   provider: Provider;
@@ -20,13 +20,8 @@ function endpointRestriction(base: string) {
 }
 
 export function modelConfig(provider: Provider): ModelConfig {
-  const env = process.env;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (provider === 'ollama') {
-    return { provider, headers, model: env.OLLAMA_MODEL || '', base: env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434', configured: true };
-  }
-  const { baseUrl: base, model, apiKey: key, authType } = cloudSettings(provider);
-  const label = provider === 'anthropic' ? 'Anthropic' : 'OpenAI';
+  const { baseUrl: base, model, apiKey: key, authType } = providerSettings(provider);
   if (provider === 'anthropic') {
     headers['anthropic-version'] = '2023-06-01';
   }
@@ -34,17 +29,23 @@ export function modelConfig(provider: Provider): ModelConfig {
     if (provider === 'anthropic' && authType === 'apiKey') headers['x-api-key'] = key;
     else headers.Authorization = 'Bearer ' + key;
   }
-  const reason = endpointRestriction(base) || (!model || !key ? '请配置 ' + label + ' 兼容服务的模型与密钥。' : undefined);
+  let reason = endpointRestriction(base);
+  if (!reason && provider === 'local-openai' && !model) {
+    reason = '请在模型设置中填写本地兼容服务的模型 ID。';
+  } else if (!reason && (provider === 'openai' || provider === 'anthropic') && (!model || !key)) {
+    reason = '请配置 ' + (provider === 'openai' ? 'OpenAI' : 'Anthropic') + ' 兼容服务的模型与密钥。';
+  }
   return { provider, headers, model, base, configured: !reason, reason };
 }
 
-const endpoint = (config: ModelConfig, path: string) => config.base.replace(/\/+$/, '') + path;
+type Connection = Pick<ModelConfig, 'base' | 'headers'>;
+const endpoint = (config: Connection, path: string) => config.base.replace(/\/+$/, '') + path;
 
 type OllamaMetadata = { capabilities?: string[]; remote_model?: string; remote_host?: string };
 type OllamaTag = OllamaMetadata & { name: string; digest?: string };
 const modelChecks = new Map<string, { result: Promise<boolean>; expires: number }>();
 
-async function inspectOllamaModel(config: ModelConfig, name: string) {
+async function inspectOllamaModel(config: Connection, name: string) {
   const response = await fetch(endpoint(config, '/api/show'), {
     method: 'POST', headers: config.headers, body: JSON.stringify({ model: name }),
     cache: 'no-store', signal: AbortSignal.timeout(5000), redirect: 'error',
@@ -54,7 +55,7 @@ async function inspectOllamaModel(config: ModelConfig, name: string) {
   return !detail.remote_model && !detail.remote_host && detail.capabilities?.includes('completion') === true;
 }
 
-function supportsLocalChat(config: ModelConfig, tag: OllamaTag): Promise<boolean> {
+function supportsLocalChat(config: Connection, tag: OllamaTag): Promise<boolean> {
   const key = tag.digest && config.base + '\n' + tag.digest;
   const cached = key && modelChecks.get(key);
   if (cached && cached.expires > Date.now()) return cached.result;
@@ -68,10 +69,12 @@ function supportsLocalChat(config: ModelConfig, tag: OllamaTag): Promise<boolean
   return check.result;
 }
 
-async function installedModels(config: ModelConfig) {
+async function installedOllamaModels(config: Connection) {
   try {
-    const response = await fetch(endpoint(config, '/api/tags'), { cache: 'no-store', signal: AbortSignal.timeout(3000), redirect: 'error' });
-    if (!response.ok) throw new Error();
+    const response = await fetch(endpoint(config, '/api/tags'), {
+      headers: config.headers, cache: 'no-store', signal: AbortSignal.timeout(3000), redirect: 'error',
+    });
+    if (!response.ok) { await response.body?.cancel(); throw new Error(); }
     const tags = await response.json() as { models: OllamaTag[] };
     const active = new Set(tags.models.map(m => config.base + '\n' + m.digest));
     for (const key of modelChecks.keys()) if (!active.has(key)) modelChecks.delete(key);
@@ -81,7 +84,33 @@ async function installedModels(config: ModelConfig) {
     const allowed = await Promise.all(candidates.map(tag => supportsLocalChat(config, tag)));
     const models = candidates.filter((_, index) => allowed[index]).map(tag => tag.name);
     return { models, reason: models.length ? undefined : 'Ollama 中尚无可用的本地对话模型。' };
-  } catch { return { models: [] as string[], reason: '未连接到本机 Ollama 服务。' }; }
+  } catch { return { models: [] as string[], reason: '无法读取 Ollama 模型列表，请检查服务地址和连接。' }; }
+}
+
+export async function discoverLocalModels(provider: 'ollama' | 'local-openai', baseUrl: string, apiKey?: string):
+  Promise<{ models: string[]; reason?: string }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+  const connection = { base: baseUrl, headers };
+  if (provider === 'ollama') return installedOllamaModels(connection);
+  try {
+    const response = await fetch(endpoint(connection, '/models'), {
+      headers, cache: 'no-store', signal: AbortSignal.timeout(4000), redirect: 'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { models: [], reason: response.status === 401 || response.status === 403
+        ? '服务拒绝认证，请检查 API Key。'
+        : '无法读取模型列表（HTTP ' + response.status + '），可手动填写模型 ID。' };
+    }
+    const list = await response.json() as { data: { id?: unknown; type?: string }[] };
+    // Some services include model type, while standard OpenAI-compatible lists only expose an ID.
+    const nonChatTypes = ['embedding', 'embeddings', 'rerank', 'reranker', 'decision'];
+    const ids = list.data.filter(item => item && !nonChatTypes.includes(item.type || '')).map(item => item.id)
+      .filter((id): id is string => typeof id === 'string' && /^[^\s\p{Cc}]{1,256}$/u.test(id));
+    const models = [...new Set(ids)].sort();
+    return { models, reason: models.length ? undefined : '服务未列出模型，请检查服务中可供调用的模型。' };
+  } catch { return { models: [], reason: '无法读取模型列表，请检查服务是否已启动及 Base URL 是否正确。' }; }
 }
 
 function preferredLocal(models: string[], configured: string) {
@@ -90,10 +119,11 @@ function preferredLocal(models: string[], configured: string) {
 
 export async function publicModels() {
   const local = modelConfig('ollama');
-  const { models: ollamaModels, reason } = await installedModels(local);
+  const { models: ollamaModels, reason } = local.configured
+    ? await installedOllamaModels(local) : { models: [], reason: local.reason };
   const models = [
     { provider: 'ollama', model: preferredLocal(ollamaModels, local.model), configured: !!ollamaModels.length, reason },
-    ...(['openai', 'anthropic'] as const).map(provider => {
+    ...(['local-openai', 'openai', 'anthropic'] as const).map(provider => {
       const { model, configured, reason } = modelConfig(provider);
       return { provider, model, configured, reason };
     }),
@@ -132,7 +162,7 @@ async function* modelChunks(provider: Provider, body: ReadableStream<Uint8Array>
   for await (const line of responseLines(body)) {
     if (!line || (provider !== 'ollama' && !line.startsWith('data:'))) continue;
     const data = provider === 'ollama' ? line : line.slice(5).trim();
-    if (provider === 'openai' && data === '[DONE]') { finished = true; break; }
+    if ((provider === 'openai' || provider === 'local-openai') && data === '[DONE]') { finished = true; break; }
     const event = JSON.parse(data);
     if (event.error || event.type === 'error') throw new ReadingError('模型在生成过程中返回错误，可重试或切换模型。', 502);
     let content: unknown;
@@ -160,7 +190,7 @@ export async function streamModel(provider: Provider, system: string, messages: 
   let path: string;
   let params: object;
   if (provider === 'ollama') {
-    const { models, reason } = await installedModels(config);
+    const { models, reason } = await installedOllamaModels(config);
     if (!models.length) throw new ReadingError(reason || '缺少本地模型。', 503);
     if (requestedModel !== undefined && (typeof requestedModel !== 'string' || !models.includes(requestedModel))) {
       throw new ReadingError('选择的模型不在本机已安装列表，请刷新模型列表。');

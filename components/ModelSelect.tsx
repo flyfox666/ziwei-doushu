@@ -1,11 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { pickOllamaModel, preferredOllamaModel, rememberReadingProvider, type Provider } from '@/lib/reading-client';
-import { CloudSettingsButton } from './CloudModelSettings';
+import { ModelSettingsButton, providerLabels, settingsRevisionKey } from './ModelSettings';
 
-const labels: Record<Provider, string> = {
-  ollama: '本机 Ollama', openai: '云端 · OpenAI 兼容', anthropic: '云端 · Anthropic',
-};
 type Model = { provider: Provider; model: string; configured: boolean; reason?: string };
 
 export default function ModelSelect({ value, onChange, disabled }: {
@@ -18,6 +15,15 @@ export default function ModelSelect({ value, onChange, disabled }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   useEffect(() => {
+    const refreshPreferences = (event: StorageEvent) => {
+      if (event.key === settingsRevisionKey || event.key === 'ziwei-preferred-ollama-model' || event.key === null) {
+        setRefresh(n => n + 1);
+      }
+    };
+    window.addEventListener('storage', refreshPreferences);
+    return () => window.removeEventListener('storage', refreshPreferences);
+  }, []);
+  useEffect(() => {
     const controller = new AbortController();
     fetch('/api/models', { signal: controller.signal, cache: 'no-store' })
       .then(async response => {
@@ -26,11 +32,11 @@ export default function ModelSelect({ value, onChange, disabled }: {
         const available = data.ollamaModels ?? [];
         const remembered = preferredOllamaModel();
         const selected = available.includes(remembered) ? remembered :
-          data.models.find(m => m.provider === 'ollama' && m.configured)?.model || '';
+          data.models.find(m => m.provider === 'ollama' && m.configured)?.model || available[0] || '';
         setModels(data.models);
         setTags(available);
         setTag(selected);
-        pickOllamaModel(selected);
+        if (remembered && available.length && !available.includes(remembered)) pickOllamaModel('');
         setError('');
       }).catch(() => { if (!controller.signal.aborted) setError('无法读取模型配置'); });
     return () => controller.abort();
@@ -43,19 +49,19 @@ export default function ModelSelect({ value, onChange, disabled }: {
             const selected = e.target.value as Provider;
             setNotice(''); rememberReadingProvider(selected); onChange(selected);
           }}>
-            {(Object.keys(labels) as Provider[]).map(provider => {
+            {(Object.keys(providerLabels) as Provider[]).map(provider => {
               const item = models.find(m => m.provider === provider);
               return <option key={provider} value={provider} disabled={item?.configured === false}>
-                {labels[provider]}{provider !== 'ollama' && item?.model ? ' · ' + item.model : ''}{item?.configured === false ? '（未就绪）' : ''}
+                {providerLabels[provider]}{provider !== 'ollama' && item?.model ? ' · ' + item.model : ''}{item?.configured === false ? '（未就绪）' : ''}
               </option>;
             })}
           </select>
         </label>
-        <CloudSettingsButton provider={value} disabled={disabled}
+        <ModelSettingsButton provider={value} disabled={disabled}
           onSaved={provider => {
             setRefresh(n => n + 1);
             onChange(provider);
-            setNotice('云端设置已保存，将用于下一次解读。');
+            setNotice('模型设置已保存，将用于下一次解读。');
           }}
           onReset={(provider, ready) => {
             setRefresh(n => n + 1);
@@ -70,14 +76,14 @@ export default function ModelSelect({ value, onChange, disabled }: {
           }}>{tags.map(name => <option key={name}>{name}</option>)}</select>
         </label>}
       {value === 'ollama' && models.some(m => m.provider === 'ollama' && !m.configured) &&
-        <p>可选择已配置的云端服务，或启动你自己的 Ollama。
+        <p>启动 Ollama 后可以重新检测，也可以选择其他已配置的模型服务。
           <button type="button" disabled={disabled} onClick={() => setRefresh(n => n + 1)}>重新检测</button>
         </p>}
-      {value !== 'ollama' && <p>发起解读时，会将盘面摘要及本次对话发送给所选云端服务。</p>}
+      {(value === 'openai' || value === 'anthropic') && <p>发起解读时，会将盘面摘要及本次对话发送给所选云端服务。</p>}
       {models.some(model => model.provider !== 'ollama' && !model.configured) &&
-        <details><summary>未就绪的云端服务</summary>
+        <details><summary>未就绪的模型服务</summary>
           {models.filter(model => model.provider !== 'ollama' && !model.configured).map(model =>
-            <p key={model.provider}>{labels[model.provider]} · {model.reason || '请设置服务地址、模型名和密钥。'}</p>)}
+            <p key={model.provider}>{providerLabels[model.provider]} · {model.reason || '请检查模型服务配置。'}</p>)}
         </details>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="status">{error}</p>}

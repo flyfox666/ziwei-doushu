@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { streamReading, type Provider } from '../../lib/reading-client';
-import { publicModels, streamModel } from '../../lib/server/reading-model';
+import { discoverLocalModels, publicModels, streamModel } from '../../lib/server/reading-model';
 import { withModelTestDirectory } from '../with-model-test-directory';
 
 function byteStream(text: string, cut?: number) {
@@ -30,6 +30,9 @@ async function main() {
     process.env.ZIWEI_OPENAI_MODEL = process.env.ZIWEI_ANTHROPIC_MODEL = 'fixture';
     process.env.ZIWEI_OPENAI_API_KEY = process.env.ZIWEI_ANTHROPIC_API_KEY = 'test';
     process.env.ZIWEI_OPENAI_BASE_URL = process.env.ZIWEI_ANTHROPIC_BASE_URL = process.env.OLLAMA_BASE_URL = 'http://test.invalid';
+    process.env.OLLAMA_MODEL = 'another:local';
+    process.env.ZIWEI_LOCAL_OPENAI_BASE_URL = 'http://test.invalid/v1';
+    process.env.ZIWEI_LOCAL_OPENAI_MODEL = '';
     const tags = [{name:'demo:latest', digest:'a'}, {name:'family:cloud'}, {name:'proxy:latest', remote_host:'remote'},
       {name:'another:local', digest:'b'}, {name:'embed:latest', digest:'c'},
       {name:'broken', digest:'d', capabilities:['completion']}, {name:'remote-alias',digest:'e'}];
@@ -46,17 +49,25 @@ async function main() {
     globalThis.fetch = modelList;
     const list = await publicModels();
     assert.deepEqual(list.ollamaModels, ['demo:latest','another:local']);
+    assert.equal(list.models.find(item => item.provider === 'ollama')?.model, 'another:local');
+    assert.equal(list.models.find(item => item.provider === 'local-openai')?.configured, false);
     assert.deepEqual(inspected.sort(), ['another:local','broken','demo:latest','embed:latest','remote-alias']);
     await publicModels();
     assert.equal(inspected.length, 5, 'reuse metadata for unchanged digests');
     tags[0].digest = 'a2';
     tags.splice(3,1);
-    assert.deepEqual((await publicModels()).ollamaModels, ['demo:latest']);
+    const refreshed = await publicModels();
+    assert.deepEqual(refreshed.ollamaModels, ['demo:latest']);
+    assert.equal(refreshed.models.find(item => item.provider === 'ollama')?.model, 'demo:latest');
+    assert.deepEqual((await discoverLocalModels('ollama', process.env.OLLAMA_BASE_URL)).models, refreshed.ollamaModels);
     assert.deepEqual(inspected.slice(5), ['demo:latest'], 'refresh changed digest even when name stays the same');
     await assert.rejects(() => streamModel('ollama', '', chat, new AbortController().signal, 'family:cloud'), /已安装/);
+    process.env.ZIWEI_LOCAL_OPENAI_MODEL = 'local-fixture';
+    const openaiStream = 'data: {"choices":[{"delta":{"content":"甲乙"}}]}\n\ndata: [DONE]\n\n';
     const upstream: Record<Provider,string> = {
       ollama: '{"message":{"content":"甲"},"done":false}\n{"message":{"content":"乙"},"done":true}\n',
-      openai: 'data: {"choices":[{"delta":{"content":"甲乙"}}]}\n\ndata: [DONE]\n\n',
+      openai: openaiStream,
+      'local-openai': openaiStream,
       anthropic: 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"甲乙"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
     };
     for (const provider of Object.keys(upstream) as Provider[]) {

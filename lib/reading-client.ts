@@ -1,4 +1,8 @@
-export type Provider = 'ollama' | 'openai' | 'anthropic';
+export type Provider = 'ollama' | 'local-openai' | 'openai' | 'anthropic';
+
+export function isReadingProvider(value: unknown): value is Provider {
+  return value === 'ollama' || value === 'local-openai' || value === 'openai' || value === 'anthropic';
+}
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 export type ReadingKind = 'single' | 'pair';
 export type SavedSummary = { id: string; title: string; kind: ReadingKind; updatedAt: number };
@@ -18,7 +22,7 @@ export function preferredReadingProvider(): Provider {
   if (typeof window === 'undefined') return 'ollama';
   try {
     const value = window.localStorage.getItem(providerKey) ?? sessionProvider;
-    return value === 'openai' || value === 'anthropic' ? value : 'ollama';
+    return isReadingProvider(value) ? value : 'ollama';
   } catch { return sessionProvider; }
 }
 
@@ -28,7 +32,7 @@ export function pickOllamaModel(model: string) {
 }
 
 export function preferredOllamaModel() {
-  try { return localStorage.getItem(modelKey) || sessionModel; } catch { return sessionModel; }
+  try { return localStorage.getItem(modelKey) ?? sessionModel; } catch { return sessionModel; }
 }
 
 async function responseError(response: Response) {

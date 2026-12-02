@@ -1,4 +1,5 @@
-import { SettingsError, settingsSnapshot, updateSettings } from '@/lib/server/cloud-settings';
+import { localDiscoverySettings, SettingsError, settingsSnapshot, updateSettings } from '@/lib/server/cloud-settings';
+import { discoverLocalModels } from '@/lib/server/reading-model';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,12 @@ async function respond(request: Request) {
     if (body.length > 16384) throw new SettingsError('设置内容过长。');
     let data: unknown;
     try { data = JSON.parse(body); } catch { throw new SettingsError('设置内容格式不正确。'); }
+    if (request.method === 'POST') {
+      const { provider, baseUrl, apiKey } = localDiscoverySettings(data);
+      const { models, reason } = await discoverLocalModels(provider, baseUrl, apiKey);
+      if (reason) return Response.json({ error: reason }, { status: 502, headers });
+      return Response.json({ models }, { headers });
+    }
     return Response.json(updateSettings(data, request.method === 'DELETE'), { headers });
   } catch (error) {
     return error instanceof SettingsError
@@ -42,4 +49,4 @@ async function respond(request: Request) {
   }
 }
 
-export { respond as GET, respond as PUT, respond as DELETE };
+export { respond as GET, respond as POST, respond as PUT, respond as DELETE };
