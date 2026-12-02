@@ -1,63 +1,123 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import BirthForm from '@/components/BirthForm';
 import ChartBoard from '@/components/ChartBoard';
-import InsightPanel from '@/components/InsightPanel';
+import InsightPanel, { emptyPanel, type PanelState, type ReadingContext } from '@/components/InsightPanel';
+import { useNatalReport, type Report } from '@/components/NatalReport';
 import { generateChart } from '@/lib/ziwei/algorithm';
-import type { BirthInfo, ZiweiChart, Palace } from '@/lib/ziwei/types';
+import { BRANCHES } from '@/lib/ziwei/constants';
+import { loadReading, saveReading } from '@/lib/reading-client';
+import type { BirthInfo, ZiweiChart } from '@/lib/ziwei/types';
 
-/**
- * 命盘页 —— 开源版「排盘引擎 Demo」
- *
- * 这是一个最小可运行示例：用本仓库的排盘引擎 generateChart() 配合基础 UI
- * 组件，渲染一张完整紫微命盘 + 基础解读，并支持本命 / 大限 / 流年切换。
- *
- * 说明：线上商业版的完整交互界面（重设计的新 UI、AI 流式解读、合盘、分享
- * 卡片等）不在开源范围内；但排盘内核——安星算法、四化、格局识别、古籍库——
- * 完全开放（见 lib/ziwei/*），可自由二次开发出你自己的界面。
- */
-export default function ChartPage() {
-  const [chart, setChart] = useState<ZiweiChart | null>(null);
-  const [selectedPalace, setSelectedPalace] = useState<Palace | null>(null);
+type Snapshot = {
+  birthInfo: BirthInfo;
+  chart?: ZiweiChart;
+  panel?: PanelState;
+  context?: ReadingContext;
+  report?: Report;
+};
+type OpenChart = { chart: ZiweiChart; saved?: Snapshot; id?: string };
+const action = 'rounded-md border px-3 py-1.5 text-sm disabled:opacity-50';
 
-  // ── 未起盘：展示出生信息表单 ──
-  if (!chart) {
-    return (
-      <main style={{ maxWidth: 720, margin: '0 auto', padding: '48px 20px' }}>
-        <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 8 }}>紫微斗数排盘</h1>
-        <p style={{ color: '#888', marginBottom: 32, fontSize: 14, lineHeight: 1.7 }}>
-          输入出生年月日时，开源排盘引擎即时生成命盘。
-          <br />
-          （本页为引擎 Demo，完整商业版界面不在开源范围；排盘内核完全开放。）
-        </p>
-        <BirthForm onSubmit={(info: BirthInfo) => setChart(generateChart(info))} />
-      </main>
-    );
+function ChartReader({ entry, close }: { entry: OpenChart; close: () => void }) {
+  const { chart, saved } = entry;
+  const [id, setId] = useState(entry.id);
+  const [panel, setPanel] = useState<PanelState>({ ...emptyPanel, ...saved?.panel });
+  const [context, setContext] = useState<ReadingContext>(saved?.context || {
+    view: 'mingpan', year: new Date().getFullYear(),
+  });
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const reportState = useNatalReport(chart.birthInfo, saved?.report);
+  const birth = chart.birthInfo;
+  const title = [birth.name, birth.year + '-' + birth.month + '-' + birth.day, BRANCHES[birth.hour] + '时', birth.gender === 'male' ? '男' : '女'].filter(Boolean).join(' · ');
+  function update(changes: Partial<PanelState>) {
+    setPanel(prev => ({ ...prev, ...changes }));
+    setNotice('');
+  }
+  function select(changes: Partial<ReadingContext>) {
+    setNotice('');
+    setContext(prev => ({ ...prev, star: undefined, siHua: undefined, siHuaView: undefined, ...changes }));
   }
 
-  // ── 已起盘：命盘 + 解读 ──
-  return (
-    <main style={{ maxWidth: 1280, margin: '0 auto', padding: '24px 16px' }}>
-      <button
-        type="button"
-        onClick={() => { setChart(null); setSelectedPalace(null); }}
-        style={{
-          marginBottom: 16, padding: '6px 14px', cursor: 'pointer',
-          border: '1px solid #ccc', borderRadius: 8, background: 'transparent',
-        }}
-      >
-        ← 重新起盘
-      </button>
+  async function save() {
+    setSaving(true);
+    setNotice('');
+    try {
+      const snapshot: Snapshot = { birthInfo: birth, chart, context, panel };
+      if (reportState.report?.available) snapshot.report = reportState.report;
+      const savedId = await saveReading('single', title, snapshot, id);
+      setId(savedId);
+      const url = new URL(window.location.href);
+      url.searchParams.set('saved', savedId);
+      window.history.replaceState(window.history.state, '', url);
+      setNotice('已保存到本机档案。');
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  }
 
-      <div
-        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]"
-        style={{
-          gap: 20, marginTop: 16, alignItems: 'start',
-        }}
-      >
-        <ChartBoard chart={chart} onPalaceSelect={setSelectedPalace} />
-        <InsightPanel chart={chart} selectedPalace={selectedPalace} />
-      </div>
-    </main>
-  );
+  return <main className="mx-auto max-w-7xl px-4 py-6">
+    <nav className="mb-4 flex flex-wrap items-center gap-2">
+      <button type="button" className={action} disabled={saving} onClick={close}>← 重新起盘</button>
+      <button type="button" className={action} onClick={save}
+        disabled={saving || generating || (!reportState.report && !reportState.error)}>
+        {saving ? '正在保存…' : id ? '更新本机档案' : '保存到本机'}
+      </button>
+      <a href="/history" className={action}>本机历史</a>
+      {notice && <span role="status" className="text-sm">{notice}</span>}
+    </nav>
+    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,460px)]">
+      <ChartBoard chart={chart} view={context.view} year={context.year}
+        selectedPalaceBranch={chart.palaces.find(p => p.name === context.palace)?.branch ?? null}
+        onTimeChange={(view, year) => select({ view, year: view === 'liunian' ? year : new Date().getFullYear() })}
+        onPalaceSelect={p => select({ palace: p?.name })}
+        onStarSelect={(star, p) => select({ palace: p.name, star: star.name })}
+        onSiHuaClick={(star, siHua, siHuaView, p) => select({ palace: p.name, star, siHua, siHuaView })} />
+      <InsightPanel chart={chart} context={context} panel={panel} update={update}
+        reportState={reportState} onBusyChange={setGenerating} />
+    </div>
+  </main>;
+}
+
+export default function ChartPage() {
+  const [entry, setEntry] = useState<OpenChart | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('saved');
+    if (!id) return;
+    let ignore = false;
+    setRestoring(true);
+    loadReading<Snapshot>(id, 'single').then(saved => {
+      if (ignore) return;
+      const chart = saved.chart?.palaces?.length === 12 && saved.chart.birthInfo
+        ? saved.chart : generateChart(saved.birthInfo);
+      setEntry({ id, chart, saved });
+    }).catch(cause => {
+      if (!ignore) setError(cause instanceof Error ? cause.message : '无法打开档案');
+    }).finally(() => { if (!ignore) setRestoring(false); });
+    return () => { ignore = true; };
+  }, []);
+
+  function newChart(info?: BirthInfo) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('saved');
+    window.history.replaceState(window.history.state, '', url);
+    setError('');
+    setEntry(info ? { chart: generateChart(info) } : null);
+  }
+  if (entry) return <ChartReader entry={entry} close={() => newChart()} />;
+  return <main className="mx-auto max-w-[720px] px-5 py-12">
+    <nav className="mb-4 text-sm"><a href="/">首页</a><span aria-hidden="true"> / </span><a href="/history">本机历史</a></nav>
+    <h1 className="mb-2 text-3xl font-semibold">紫微斗数排盘</h1>
+    {restoring ? <p role="status">正在打开本机档案…</p> : <>
+      {error && <p role="alert" className="my-3">{error}</p>}
+      <p className="mb-6 text-sm">输入生辰生成命盘，查看本命报告或向 AI 提问。</p>
+      <BirthForm onSubmit={newChart} />
+    </>}
+  </main>;
 }

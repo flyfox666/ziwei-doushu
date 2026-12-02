@@ -10,7 +10,7 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import ChartBoard from '../../components/ChartBoard';
-import InsightPanel from '../../components/InsightPanel';
+import InsightPanel, { emptyPanel, type PanelState } from '../../components/InsightPanel';
 import TimeNav from '../../components/TimeNav';
 import { generateChart } from '../../lib/ziwei/algorithm';
 
@@ -23,14 +23,16 @@ const output = ts.transpileModule(source, {
 }).outputText;
 const exports: { default?: () => React.ReactElement } = {};
 let stateIndex = 0;
-const state = [chart, null];
+let restoredPanel: PanelState | undefined;
 const stubRequire = (name: string) => {
   if (name === 'react') return { ...React, useState: (initial: unknown) => {
     const i = stateIndex++;
-    return [i < state.length ? state[i] : typeof initial === 'function' ? initial() : initial, () => {}];
+    const saved = { panel: restoredPanel, context: { view: 'liunian', year: 1999 },
+      report: { available: true, topics: { overview: '已保存的固定报告' } } };
+    return React.useState(i === 0 ? { chart, saved } : initial);
   } };
   if (name === '@/components/ChartBoard') return { default: ChartBoard };
-  if (name === '@/components/InsightPanel') return { default: InsightPanel };
+  if (name === '@/components/InsightPanel') return { default: InsightPanel, emptyPanel };
   if (name === '@/components/TimeNav') return { default: TimeNav };
   if (name === '@/components/BirthForm') return { default: () => null };
   if (name === '@/lib/ziwei/algorithm') return { generateChart };
@@ -38,14 +40,27 @@ const stubRequire = (name: string) => {
 };
 new Function('require', 'exports', output)(stubRequire, exports);
 assert.ok(exports.default);
-const html = renderToStaticMarkup(exports.default());
+const html = renderToStaticMarkup(React.createElement(exports.default));
 assert.equal((html.match(/>本命<\/button>/g) ?? []).length, 1,
   'generated chart must expose exactly one natal/time navigation, owned by ChartBoard');
 const panelClass = html.match(/class="([^"]*card-glass[^"]*)"/g)?.find(x => x.includes('flex-col')) ?? '';
 assert.ok(panelClass.includes('h-[min(44rem,80dvh)]'), 'panel must have a viewport-bounded height');
 assert.ok(panelClass.includes('min-h-0') && panelClass.includes('min-w-0'));
 assert.match(html, /class="[^"]*overflow-y-auto[^"]*overscroll-contain[^"]*min-h-0/,
-  'history must remain the scrollable flex child');
+  'report must remain the scrollable flex child');
 assert.equal((html.match(/class="flex-shrink-0 /g) ?? []).length, 2,
-  'topic and input bars must not shrink with the message history');
-console.log('Chart demo has one real time navigation and bounded-panel/scroll-child styles');
+  'report tabs and theme selector must remain visible');
+assert.match(html, /已保存的固定报告/);
+assert.match(html, /本机历史/);
+assert.match(html, /<option value="parents">父母长辈/);
+
+stateIndex = 0;
+restoredPanel = { ...emptyPanel, tab: 'ai', messages: [{ role: 'assistant', content: '已保存的回答' }] };
+const chat = renderToStaticMarkup(React.createElement(exports.default));
+assert.match(chat, /已保存的回答/);
+assert.match(chat, /1999 年流年/);
+assert.match(chat, /向 AI 提问/);
+assert.match(chat, /class="[^"]*overflow-y-auto[^"]*overscroll-contain[^"]*min-h-0/);
+assert.equal((chat.match(/class="flex-shrink-0 /g) ?? []).length, 2,
+  'chat tabs and composer remain outside the scrollable history');
+console.log('Chart displays saved local reports, annual view and chat in bounded panels');

@@ -1,10 +1,10 @@
 'use client';
-import { useState, useCallback, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import BirthForm, { type BirthFormState } from '@/components/BirthForm';
-import { formToBirthInfo } from '@/lib/ziwei/share';
-import { generateChart as buildChart } from '@/lib/ziwei/algorithm';
-import type { BirthInfo, ZiweiChart } from '@/lib/ziwei/types';
+import ModelSelect from '@/components/ModelSelect';
+import { streamReading, saveReading, loadReading, type ChatMessage, type Provider } from '@/lib/reading-client';
+import { pairRequest, RELATIONSHIPS, type Relationship, type PairSnapshot } from '@/lib/ziwei/pair-reading';
 import { useTheme } from '@/components/ThemeProvider';
 
 // ─── AiContent 渲染器（与 InsightPanel 一致）────────────────
@@ -52,101 +52,111 @@ export default function HemingPage() {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
 
-  // ─── 双方命盘状态 ─────────────────────────────────────────
-  const [chartA, setChartA] = useState<ZiweiChart | null>(null);
-  const [chartB, setChartB] = useState<ZiweiChart | null>(null);
-  // 双方表单状态由 BirthForm onFormSave 同步到此处，统一按钮触发起盘
   const [formA, setFormA] = useState<BirthFormState | null>(null);
   const [formB, setFormB] = useState<BirthFormState | null>(null);
-
-  // ─── AI 合盘分析状态 ─────────────────────────────────────
-  const [analysis, setAnalysis] = useState('');
-  const [analyzing, setAnalyzing] = useState(false);
+  const [relationship, setRelationship] = useState<Relationship>('感情');
+  const [provider, setProvider] = useState<Provider>('ollama');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [question, setQuestion] = useState('');
-  const [analysisError, setAnalysisError] = useState(false);
-  // 开源版不含 /api/heming：接口 404 时单独说明，而不是让用户反复重试
-  const [apiMissing, setApiMissing] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const analysisRef = useRef<HTMLDivElement>(null);
+  const [pending, setPending] = useState<{question: string; text: string} | null>(null);
+  const [error, setError] = useState('');
+  const [savedId, setSavedId] = useState<string>();
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [restoring, setRestoring] = useState(true);
+  const active = useRef<AbortController | null>(null);
+  const revision = useRef(0);
+  const followup = useRef<HTMLInputElement>(null);
 
-  // ─── 起盘（单次调用，返回 chart 给统一流程使用）──────────
-  // 开源版不含后端 /api/generate：直接用本仓库的排盘引擎在浏览器里起盘
-  const generateChart = useCallback(async (info: BirthInfo): Promise<ZiweiChart | null> => {
-    try {
-      return buildChart(info);
-    } catch {
-      return null;
-    }
+  useEffect(() => {
+    let mounted = true;
+    const id = new URLSearchParams(window.location.search).get('saved');
+    if (id) {
+      loadReading<PairSnapshot>(id, 'pair').then(data => {
+        if (!mounted) return;
+        if (!data.formA || !data.formB || !Array.isArray(data.messages)) throw new Error();
+        setFormA(data.formA);
+        setFormB(data.formB);
+        setProvider(data.provider || 'ollama');
+        setRelationship(data.relationship || '感情');
+        setMessages(data.messages);
+        setSavedId(id);
+        setSaveState('saved');
+      }).catch(() => { if (mounted) setError('无法打开这条合盘记录。'); })
+        .finally(() => { if (mounted) setRestoring(false); });
+    } else { setRestoring(false); }
+    return () => { mounted = false; active.current?.abort(); active.current = null; };
   }, []);
 
-  // 表单是否填齐
-  const isFormReady = (f: BirthFormState | null): boolean =>
-    !!(f && f.year && f.month && f.day && f.gender && (f.unknownTime || (f.clockHour !== '' && f.clockMinute !== '')));
+  function resetReading() {
+    active.current?.abort();
+    active.current = null;
+    revision.current++;
+    setPending(null);
+    setQuestion('');
+    setMessages([]);
+    setError('');
+    setSaveState('idle');
+    setSavedId(undefined);
+    if (window.location.search.includes('saved=')) window.history.replaceState(null, '', window.location.pathname);
+  }
 
-  // ─── 统一入口：起盘 + 合盘分析 ─────────────────────────────
-  const runAnalysis = useCallback(async (q?: string) => {
-    setFormError(null);
-    if (!isFormReady(formA) || !isFormReady(formB)) {
-      setFormError('请先填写双方完整出生信息');
-      return;
-    }
-    setAnalyzing(true);
-    setAnalysis('');
-    setAnalysisError(false);
+  function updateForm(side: 'A' | 'B', form: BirthFormState) {
+    const before = side === 'A' ? formA : formB;
+    if (before && (Object.keys(form) as (keyof BirthFormState)[]).some(key => before[key] !== form[key])) resetReading();
+    (side === 'A' ? setFormA : setFormB)(form);
+  }
 
+  function cancel() {
+    active.current?.abort();
+    active.current = null;
+    setQuestion(pending?.question || '');
+    setPending(null);
+    setError('已停止生成。你可以修改问题后重试。');
+  }
+
+  async function runAnalysis(ask = question.trim() || '请从' + relationship + '角度分析双方的相处特点、互补之处和容易遇到的问题。') {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setError('');
     try {
-      // 每次按当前表单起盘，避免编辑出生信息后复用旧盘。
-      const [cA, cB] = await Promise.all([
-        generateChart(formToBirthInfo(formA!)),
-        generateChart(formToBirthInfo(formB!)),
-      ]);
-      if (!cA || !cB) {
-        setAnalysisError(true);
-        setAnalyzing(false);
-        return;
-      }
-      setChartA(cA);
-      setChartB(cB);
-
-      const res = await fetch('/api/heming', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chartA: cA, chartB: cB, question: q ?? undefined }),
+      const request = pairRequest([formA, formB], relationship, messages, ask, provider);
+      setPending({question: ask, text: ''});
+      const text = await streamReading('/api/heming', request, controller.signal, text => {
+        if (active.current === controller) setPending({question: ask, text});
       });
-      if (res.status === 404) { setApiMissing(true); throw new Error('api-missing'); }
-      if (!res.ok || !res.body) throw new Error();
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let text = '';
-      let pendingLine = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        pendingLine += decoder.decode(value, { stream: true });
-        const lines = pendingLine.split('\n');
-        pendingLine = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6);
-          if (data === '[DONE]') break;
-          try {
-            const delta = JSON.parse(data).delta?.text ?? '';
-            text += delta;
-            setAnalysis(text);
-          } catch { /* skip */ }
-        }
+      if (active.current !== controller) return;
+      setMessages([...request.messages, {role: 'assistant', content: text}]);
+      setQuestion('');
+      setSaveState('idle');
+    } catch (err) {
+      if (active.current === controller) {
+        setError(err instanceof Error ? err.message : '合盘解读失败，请重试。');
+        setQuestion(ask);
       }
-      // scroll to analysis
-      setTimeout(() => analysisRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
-    } catch {
-      setAnalysisError(true);
     } finally {
-      setAnalyzing(false);
+      if (active.current === controller) { active.current = null; setPending(null); }
     }
-  }, [formA, formB, generateChart]);
+  }
+
+  async function save() {
+    if (!formA || !formB || !messages.length || saveState === 'saving') return;
+    const version = revision.current;
+    setSaveState('saving');
+    setError('');
+    try {
+      const title = (formA.name || '甲方') + '与' + (formB.name || '乙方') + ' · ' + relationship + '合盘';
+      const snapshot: PairSnapshot = {formA, formB, relationship, provider, messages};
+      const id = await saveReading('pair', title, snapshot, savedId);
+      if (revision.current !== version) return;
+      setSavedId(id);
+      setSaveState('saved');
+    } catch {
+      if (revision.current !== version) return;
+      setError('保存失败，请检查本机存储后重试。');
+      setSaveState('idle');
+    }
+  }
 
   const cardStyle = {
     background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.9)',
@@ -196,7 +206,7 @@ export default function HemingPage() {
             紫微合盘
           </h1>
           <p style={{ fontSize: '13px', color: 'var(--tx-3)', lineHeight: 1.6 }}>
-            输入两个人的出生信息，AI 基于倪海厦体系分析双方命盘的缘分匹配度、感情走向与相处建议
+            输入两个人的出生信息，选择关系类型，结合双方命盘查看相处特点与建议
           </p>
         </div>
 
@@ -206,160 +216,82 @@ export default function HemingPage() {
           {/* 甲方 */}
           <div style={cardStyle}>
             <span style={labelStyle}>甲方 — A</span>
-            <BirthForm
+            {!restoring && <BirthForm
               hideSubmit
               onSubmit={() => {}}
-              onFormSave={setFormA}
-            />
+              initialData={formA || undefined} onFormSave={form => updateForm('A', form)}
+            />}
           </div>
 
           {/* 乙方 */}
           <div style={cardStyle}>
             <span style={labelStyle}>乙方 — B</span>
-            <BirthForm
+            {!restoring && <BirthForm
               hideSubmit
               onSubmit={() => {}}
-              onFormSave={setFormB}
-            />
+              initialData={formB || undefined} onFormSave={form => updateForm('B', form)}
+            />}
           </div>
         </div>
 
-        {/* ═══ 大合盘分析框（视觉中心，始终显示）════════════════ */}
-        <div ref={analysisRef} style={{
-          ...cardStyle,
-          minHeight: '320px',
-          padding: '32px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: (!analysis && !analyzing) ? 'center' : 'flex-start',
-        }}>
-          {/* 区块标题 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: (analysis || analyzing) ? '20px' : '24px' }}>
-            <span style={{ color: 'var(--ac)', opacity: 0.6 }}>◉</span>
-            <span style={{ fontSize: '11px', letterSpacing: '0.3em', color: 'var(--tx-3)' }}>合盘分析 · HEMING</span>
+        <section className="pair-reading" style={cardStyle} aria-label="合盘解读">
+          <div className="pair-options">
+            <label>关系类型
+              <select value={relationship} onChange={e => { resetReading(); setRelationship(e.target.value as Relationship); }}>
+                {RELATIONSHIPS.map(kind => <option key={kind}>{kind}</option>)}
+              </select>
+            </label>
+            <ModelSelect value={provider} onChange={value => {setProvider(value); setSaveState('idle');}} disabled={!!pending || saveState === 'saving'} />
+            <a href="/history">历史记录</a>
           </div>
-
-          {/* 状态分支 */}
-          {!analysis && !analyzing && (
-            <div style={{ textAlign: 'center', padding: '32px 0' }}>
-              <div style={{ fontSize: '13px', color: 'var(--tx-3)', marginBottom: '24px', lineHeight: 1.7 }}>
-                填好双方出生信息后，点击下方按钮<br />
-                AI 将基于倪海厦体系深度分析两人缘分匹配度
-              </div>
-              <button
-                onClick={() => runAnalysis()}
-                style={{
-                  padding: '14px 40px', borderRadius: 'var(--r-pill)', border: 'none',
-                  background: 'linear-gradient(135deg, #9a6210, #c88020)',
-                  color: '#fff8e8', fontSize: '14px', fontWeight: 600,
-                  letterSpacing: '0.15em', cursor: 'pointer',
-                  boxShadow: '0 4px 16px rgba(140,100,20,0.25)',
-                  transition: 'transform 0.15s',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.transform = 'translateY(-1px)'; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.transform = 'translateY(0)'; }}
-              >
-                开始合盘分析
-              </button>
-              {formError && (
-                <div style={{ marginTop: '20px', fontSize: '13px', color: '#dc2626' }}>
-                  {formError}
-                </div>
-              )}
-            </div>
-          )}
-
-          {analyzing && !analysis && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', padding: '40px 0', color: 'var(--tx-3)', fontSize: '13px' }}>
-              <div style={{
-                width: '14px', height: '14px',
-                border: '2px solid var(--bdr-med)', borderTopColor: 'var(--ac)',
-                borderRadius: '50%', animation: 'spin 0.8s linear infinite',
-              }} />
-              正在对比双方命盘…
-            </div>
-          )}
-
-          {analysis && <AiContent text={analysis} streaming={analyzing} />}
-
-          {analysisError && (
-            <div style={{ padding: '12px 16px', borderRadius: '10px', border: '1px solid var(--bdr)', background: 'var(--bg-card)', fontSize: '13px', color: 'var(--tx-2)', marginTop: '12px' }}>
-              {apiMissing
-                ? '开源版不含合盘 AI 分析接口（/api/heming），需要你自己实现后才能用。两人的命盘可以分别到「排盘」页（/chart）查看。'
-                : '分析暂时不可用，请重试。'}
-            </div>
-          )}
-        </div>
-
-        {/* ═══ 针对合盘的追问聊天框（仅分析完成后显示）═══════════ */}
-        {analysis && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '16px' }}>
-            <div style={{ fontSize: '11px', letterSpacing: '0.2em', color: 'var(--tx-3)', marginBottom: '4px' }}>
-              针对此次合盘继续追问
-            </div>
-
-            {/* 快捷问题 */}
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              {[
-                '感情匹配度如何？',
-                '适合合伙创业吗？',
-                '两人结婚是否合适？',
-                '哪方面最容易产生矛盾？',
-                '财运是否互补？',
-              ].map(q => (
-                <button
-                  key={q}
-                  onClick={() => { setQuestion(q); runAnalysis(q); }}
-                  disabled={analyzing}
-                  style={{
-                    fontSize: '12px', padding: '6px 14px',
-                    borderRadius: 'var(--r-pill)',
-                    border: '1px solid var(--bdr-med)',
-                    background: 'transparent', color: 'var(--tx-2)',
-                    cursor: analyzing ? 'not-allowed' : 'pointer',
-                    opacity: analyzing ? 0.5 : 1,
-                    transition: 'border-color 0.15s',
-                  }}
-                  onMouseEnter={e => { if (!analyzing) (e.currentTarget as HTMLElement).style.borderColor = 'var(--ac-bdr)'; }}
-                  onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--bdr-med)'; }}
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-
-            {/* 输入框 + 追问按钮 */}
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                type="text"
-                value={question}
-                onChange={e => setQuestion(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && !analyzing) runAnalysis(question || undefined); }}
-                placeholder="继续追问，如：哪几年是两人感情关键期？"
-                disabled={analyzing}
-                className="input-base"
-                style={{ fontSize: '13px', flex: 1 }}
-              />
-              <button
-                onClick={() => runAnalysis(question || undefined)}
-                disabled={analyzing}
-                style={{
-                  padding: '10px 20px', borderRadius: 'var(--r-sm)', border: 'none',
-                  background: analyzing ? 'var(--bg-2)' : 'var(--tx-0)',
-                  color: analyzing ? 'var(--tx-3)' : 'white',
-                  fontSize: '13px', fontWeight: 500,
-                  cursor: analyzing ? 'not-allowed' : 'pointer',
-                  transition: 'all 0.15s', whiteSpace: 'nowrap',
-                }}
-              >
-                {analyzing ? '分析中…' : '继续追问'}
-              </button>
-            </div>
+          {messages.map((turn, index) => (
+            <article key={index} className="pair-turn">
+              <h3>{turn.role === 'user' ? '你的问题' : 'AI 合盘解读'}</h3>
+              <AiContent text={turn.content} />
+            </article>
+          ))}
+          {pending && <article className="pair-turn" role="status">
+            <h3>{pending.question}</h3>
+            {pending.text ? <AiContent text={pending.text} streaming /> : <p>正在对比双方命盘…</p>}
+          </article>}
+          {error && <p role="alert" className="pair-error">{error}</p>}
+          {messages.length > 0 && <div className="pair-suggestions">
+            {['双方各自更看重什么？', '两人如何处理分歧？', '可以举一个沟通场景吗？'].map(q =>
+              <button key={q} disabled={!!pending || saveState === 'saving'} onClick={() => {setQuestion(q); followup.current?.focus();}}>{q}</button>)}
+          </div>}
+          <label className="pair-question">
+            {messages.length ? '继续追问' : '想了解的问题（选填）'}
+            <input ref={followup} className="input-base" value={question} maxLength={6000}
+              onChange={e => setQuestion(e.target.value)} disabled={!!pending || saveState === 'saving'}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && !pending && (question.trim() || !messages.length)) void runAnalysis(); }}
+              placeholder={messages.length ? '输入想继续讨论的问题' : '例如，两人相处时应注意什么？'} />
+          </label>
+          <div className="pair-actions">
+            {pending ? <button onClick={cancel}>停止生成</button> :
+              <button className="primary" disabled={restoring || saveState === 'saving' || (!!messages.length && !question.trim())}
+                onClick={() => void runAnalysis()}>{messages.length ? '发送追问' : '开始合盘分析'}</button>}
+            {!!messages.length && !pending && <button onClick={save} disabled={saveState !== 'idle'}>
+              {saveState === 'saved' ? '已保存' : saveState === 'saving' ? '保存中…' : '保存合盘'}
+            </button>}
           </div>
-        )}
+        </section>
       </div>
 
       <style>{`
+        .pair-options, .pair-actions, .pair-suggestions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+        .pair-options label { color: var(--tx-2); font-size: 14px; }
+        .pair-options select { margin-left: 8px; padding: 7px; color: var(--tx-0); background: var(--bg-card); border: 1px solid var(--bdr); border-radius: 6px; }
+        .pair-options a { color: var(--ac); margin-left: auto; }
+        .pair-turn { margin-top: 20px; border-top: 1px solid var(--bdr); padding-top: 15px; overflow-wrap: anywhere; }
+        .pair-turn h3 { color: var(--ac); font-size: 14px; margin-bottom: 7px; }
+        .pair-turn p, .pair-question { color: var(--tx-2); font-size: 14px; }
+        .pair-suggestions { margin-top: 18px; }
+        .pair-question { display: grid; gap: 8px; margin: 20px 0 12px; }
+        .pair-reading button { background: var(--bg-1); color: var(--tx-0); border: 1px solid var(--bdr); padding: 8px 12px; border-radius: 8px; }
+        .pair-reading button.primary { color: white; background: #935b15; border-color: #935b15; }
+        .pair-reading button:disabled { opacity: .55; }
+        .pair-error { color: var(--tx-1); padding: 10px; margin-top: 12px; border-left: 3px solid #ba6542; }
+
         @media (max-width: 680px) {
           .heming-grid { grid-template-columns: 1fr !important; }
         }

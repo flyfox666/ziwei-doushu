@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart, Palace, Star } from '@/lib/ziwei/types';
-import { BRANCHES, STEMS } from '@/lib/ziwei/constants';
+import { BRANCHES } from '@/lib/ziwei/constants';
 import { boshiShenName, jiangQianShenName, suiQianShenName } from '@/lib/ziwei/shier-shen';
 import PalaceCell from './PalaceCell';
 import TimeNav, { type TimeView, getYearStemIndex, buildSiHuaOverlay } from './TimeNav';
@@ -10,8 +10,12 @@ import TimeNav, { type TimeView, getYearStemIndex, buildSiHuaOverlay } from './T
 interface ChartBoardProps {
   chart: ZiweiChart;
   onStarSelect?: (star: Star, palace: Palace) => void;
-  onPalaceSelect?: (palace: Palace) => void;
-  onSiHuaClick?: (starName: string, siHua: string, view: TimeView) => void;
+  onPalaceSelect?: (palace: Palace | null) => void;
+  onSiHuaClick?: (starName: string, siHua: string, view: TimeView, palace: Palace) => void;
+  selectedPalaceBranch?: number | null;
+  view?: TimeView;
+  year?: number;
+  onTimeChange?: (view: TimeView, year: number) => void;
 }
 
 const BRANCH_GRID_POS: Record<number, [number, number]> = {
@@ -53,10 +57,17 @@ function getSanFangSiZheng(branch: number): [number, number, number, number] {
 
 const ANIMATION_ORDER = [5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4];
 
-export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick }: ChartBoardProps) {
-  const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
-  const [timeView, setTimeView] = useState<TimeView>('mingpan');
-  const [liunianYear, setLiunianYear] = useState<number>(new Date().getFullYear());
+export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick,
+  selectedPalaceBranch, view, year, onTimeChange }: ChartBoardProps) {
+  const [localBranch, setLocalBranch] = useState<number | null>(null);
+  const [localTime, setLocalTime] = useState({ view: 'mingpan' as TimeView, year: new Date().getFullYear() });
+  const selectedBranch = selectedPalaceBranch === undefined ? localBranch : selectedPalaceBranch;
+  const timeView = view ?? localTime.view;
+  const liunianYear = year ?? localTime.year;
+  function changeTime(nextView: TimeView, nextYear: number) {
+    setLocalTime({ view: nextView, year: nextYear });
+    onTimeChange?.(nextView, nextYear);
+  }
 
   const palaceMap: Record<number, Palace> = {};
   chart.palaces.forEach(p => { palaceMap[p.branch] = p; });
@@ -84,11 +95,8 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
 
   const handlePalaceClick = (branch: number) => {
     const isDeselecting = selectedBranch === branch;
-    setSelectedBranch(prev => prev === branch ? null : branch);
-    if (!isDeselecting) {
-      const palace = palaceMap[branch];
-      if (palace) onPalaceSelect?.(palace);
-    }
+    setLocalBranch(isDeselecting ? null : branch);
+    onPalaceSelect?.(isDeselecting ? null : palaceMap[branch]);
   };
 
   // 三方四正
@@ -102,8 +110,8 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
         chart={chart}
         view={timeView}
         liunianYear={liunianYear}
-        onViewChange={setTimeView}
-        onYearChange={setLiunianYear}
+        onViewChange={v => changeTime(v, liunianYear)}
+        onYearChange={y => changeTime('liunian', y)}
       />
 
       {/* 命盘标题 */}
@@ -146,13 +154,14 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
                   suiQian: suiQianShenName(shierShenAnchor, branch),
                 }}
                 onClick={() => handlePalaceClick(branch)}
-                onStarClick={(star) => onStarSelect?.(star, palace)}
+                onStarClick={onStarSelect ? star => onStarSelect(star, palace) : undefined}
                 isSelected={selectedBranch === branch}
                 isSanFang={!!(sanFangSet?.has(branch) && selectedBranch !== branch)}
                 delay={i * 0.04}
                 overlayStarSiHua={Object.keys(overlayData).length > 0 ? overlayData : undefined}
                 overlayLabel={overlayLabel}
-                onSiHuaClick={(starName, siHua) => onSiHuaClick?.(starName, siHua, timeView)}
+                onSiHuaClick={onSiHuaClick ? (starName, siHua, natal) =>
+                  onSiHuaClick(starName, siHua, natal ? 'mingpan' : timeView, palace) : undefined}
               />
             </div>
           );

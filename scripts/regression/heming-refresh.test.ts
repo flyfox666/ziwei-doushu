@@ -1,53 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import ts from 'typescript';
-import { formToBirthInfo } from '../../lib/ziwei/share';
-import type { BirthInfo } from '../../lib/ziwei/types';
+import type { BirthFormState } from '../../components/BirthForm';
+import { pairRequest } from '../../lib/ziwei/pair-reading';
 
-// Exercise the actual request callback across two renders, without a private backend.
-const source = readFileSync(new URL('../../app/heming/page.tsx', import.meta.url), 'utf8');
-const start = source.indexOf('  // 表单是否填齐');
-const end = source.indexOf('  const cardStyle =', start);
-assert.ok(start >= 0 && end > start);
-const body = `export function makeRun(ctx) {
-  const {chartA,chartB,formA,formB,generateChart,formToBirthInfo,setFormError,
-    setAnalyzing,setAnalysis,setAnalysisError,setChartA,setChartB,fetch,
-    setApiMissing,analysisRef} = ctx;
-  const useCallback = (fn) => fn;
-  ${source.slice(start, end)}
-  return runAnalysis;
-}`;
-const moduleExports: Record<string, (ctx: object) => () => Promise<void>> = {};
-new Function('exports', 'setTimeout', ts.transpileModule(body, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText)(moduleExports, () => {});
-const noop = () => {};
-const form = { year: '1990', month: '1', day: '1', clockHour: '8', clockMinute: '0',
-  gender: 'male' as const, unknownTime: false, name: 'A', province: '', city: '', longitude: 120 };
-let chartA: unknown = null;
-let chartB: unknown = null;
-let currentForm = { ...form };
-const requests: { chartA: { birthInfo: BirthInfo }; chartB: { birthInfo: BirthInfo } }[] = [];
-const context = () => ({
-  chartA, chartB, formA: currentForm, formB: { ...form, name: 'B' }, formToBirthInfo,
-  generateChart: async (birthInfo: BirthInfo) => ({ birthInfo }),
-  setChartA: (value: unknown) => { chartA = value; },
-  setChartB: (value: unknown) => { chartB = value; },
-  setFormError: noop, setAnalyzing: noop, setAnalysis: noop, setAnalysisError: noop,
-  setApiMissing: noop, analysisRef: { current: null },
-  fetch: async (_url: string, options: { body: string }) => {
-    requests.push(JSON.parse(options.body));
-    return { status: 200, ok: true, body: new ReadableStream({ start(controller) { controller.close(); } }) };
-  },
-});
-async function main() {
-  await moduleExports.makeRun(context())();
-  currentForm = { ...form, year: '1991' };
-  await moduleExports.makeRun(context())();
-  assert.equal(requests.length, 2);
-  assert.equal(requests[0].chartA.birthInfo.year, 1990);
-  assert.equal(requests[1].chartA.birthInfo.year, 1991, 'the second request must use edited birth data');
-  assert.equal(requests[1].chartB.birthInfo.name, 'B');
-  console.log('Heming edited-form request regression passed');
-}
-main().catch(error => { console.error(error); process.exitCode = 1; });
+const formA: BirthFormState = { name: '甲', year: '1990', month: '1', day: '1', clockHour: '8', clockMinute: '0',
+  unknownTime: false, gender: 'male', province: '', city: '', longitude: 120 };
+const formB = { ...formA, name: '乙', year: '1995', gender: 'female' as const };
+const first = pairRequest([formA, formB], '合作', [], '关系特点？', 'ollama');
+const history = [...first.messages, {role: 'assistant' as const, content: '示例回答'}];
+const second = pairRequest([{...formA, year: '1991'}, formB], '合作', history, '如何沟通？', 'ollama');
+assert.equal(first.chartA.birthInfo.year, 1990);
+assert.equal(second.chartA.birthInfo.year, 1991);
+assert.deepEqual(second.chartB.birthInfo, first.chartB.birthInfo);
+assert.equal(second.relationship, '合作');
+assert.deepEqual(second.messages, [...history, {role: 'user', content: '如何沟通？'}]);
+assert.throws(() => pairRequest([null, formB], '朋友', [], '测试', 'ollama'), /甲方/);
+assert.throws(() => pairRequest([formA, {...formB, month:'2', day:'30'}], '朋友', [], '测试', 'ollama'), /乙方/);
+console.log('合盘根据当前资料重算双方命盘，并保留追问上下文。');

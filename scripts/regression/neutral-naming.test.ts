@@ -4,7 +4,8 @@
  *   允许：《紫微斗数全书》与白话里「文章笔墨」义的成语（如「…精通」「主掌…」「纯靠…」「落在…上」）。
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 const NAME = '\u6587\u58a8'; // 两个汉字的品牌简称
 const BANNED: RegExp[] = [
@@ -16,7 +17,19 @@ const IDIOMS = new RegExp(`${NAME}(\u7cbe\u901a|\u4e4b\u795e|\u4e4b\u661f)|\u4e3
 
 const TEXT_EXT = /\.(ts|tsx|js|mjs|cjs|json|css|md|txt|html|svg|xml|yml|yaml)$/i;
 
-const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter((f) => f && TEXT_EXT.test(f));
+// A GitHub source archive has the same source files but no Git index.
+function archiveTextFiles(directory: string): string[] {
+  const skipped = new Set(['.git', '.next', 'node_modules', '.npm-cache', 'data', 'dist']);
+  return readdirSync(directory || '.', { withFileTypes: true }).flatMap(entry => {
+    if (skipped.has(entry.name) || entry.isSymbolicLink()) return [];
+    const file = join(directory, entry.name);
+    if (entry.isDirectory()) return archiveTextFiles(file);
+    return TEXT_EXT.test(file) ? [file] : [];
+  });
+}
+const files = existsSync('.git')
+  ? execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(f => TEXT_EXT.test(f))
+  : archiveTextFiles('');
 const hits: string[] = [];
 for (const f of files) {
   if (BANNED.some((re) => re.test(f))) { hits.push(`${f}（文件名）`); continue; }

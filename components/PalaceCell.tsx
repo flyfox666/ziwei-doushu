@@ -23,7 +23,7 @@ interface PalaceCellProps {
   /** 叠加标签：'年'（流年）或 '限'（大限） */
   overlayLabel?: string;
   /** 点击叠加四化 badge 回调 */
-  onSiHuaClick?: (starName: string, siHua: string) => void;
+  onSiHuaClick?: (starName: string, siHua: string, natal?: boolean) => void;
 }
 
 const SIHUA_STYLES: Record<string, string> = {
@@ -44,8 +44,10 @@ const SiHuaBadge = ({
   label?: string;
   onClick?: (e: React.MouseEvent) => void;
 }) => {
+  const Tag = onClick ? 'button' : 'span';
   return (
-    <span
+    <Tag
+      type={onClick ? 'button' : undefined}
       className={clsx(
         'inline-flex items-center text-[8px] px-1 rounded-full border leading-none py-px font-bold ml-1 flex-shrink-0',
         SIHUA_STYLES[siHua],
@@ -56,7 +58,7 @@ const SiHuaBadge = ({
     >
       {overlay && label && <span className="mr-px opacity-70">{label}</span>}
       {siHua}
-    </span>
+    </Tag>
   );
 };
 
@@ -71,6 +73,14 @@ export default function PalaceCell({
   const luckyStars = stars.filter(s => s.type === 'lucky');
   const shaStars = stars.filter(s => s.type === 'sha');
   const minorStars = stars.filter(s => s.type === 'minor');
+  function natalBadge(star: Star) {
+    if (!star.siHua) return null;
+    const value = star.siHua;
+    return <SiHuaBadge siHua={value} onClick={onSiHuaClick ? e => {
+      e.stopPropagation();
+      onSiHuaClick(star.name, value, true);
+    } : undefined} />;
+  }
 
   return (
     <motion.div
@@ -142,7 +152,7 @@ export default function PalaceCell({
             <div
               key={star.name}
               className="flex items-center"
-              onClick={e => { e.stopPropagation(); onStarClick?.(star); }}
+              onClick={onStarClick ? e => { e.stopPropagation(); onStarClick(star); } : undefined}
             >
               <span className={clsx(
                 'text-[13px] leading-tight font-bold tracking-tight cursor-pointer hover:brightness-125 transition-all',
@@ -150,7 +160,7 @@ export default function PalaceCell({
               )}>
                 {star.name}
               </span>
-              {star.siHua && <SiHuaBadge siHua={star.siHua} />}
+              {natalBadge(star)}
               {overlaySiHua && (
                 <SiHuaBadge
                   siHua={overlaySiHua}
@@ -175,7 +185,7 @@ export default function PalaceCell({
             return (
               <span key={s.name} className="inline-flex items-center text-[9px] text-sky-500/70 leading-tight">
                 {s.name}
-                {s.siHua && <SiHuaBadge siHua={s.siHua} />}
+                {natalBadge(s)}
                 {overlaySiHua && (
                   <SiHuaBadge
                     siHua={overlaySiHua}
@@ -198,7 +208,7 @@ export default function PalaceCell({
         <div className="flex flex-wrap gap-x-1">
           {shaStars.map(s => (
             <span key={s.name} className="text-[9px] text-red-500/60 leading-tight">
-              {s.name}{s.siHua && <SiHuaBadge siHua={s.siHua} />}
+              {s.name}{natalBadge(s)}
             </span>
           ))}
         </div>
@@ -209,7 +219,7 @@ export default function PalaceCell({
         <div className="flex flex-wrap gap-x-1">
           {minorStars.map(s => (
             <span key={s.name} className="text-[9px] leading-tight" style={{ color: 'var(--t-faint)', opacity: 0.75 }}>
-              {s.name}{s.brightnessRaw ? `[${s.brightnessRaw}]` : ''}{s.siHua && <SiHuaBadge siHua={s.siHua} />}
+              {s.name}{s.brightnessRaw ? `[${s.brightnessRaw}]` : ''}{natalBadge(s)}
             </span>
           ))}
         </div>
